@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Table Tennis</title>
+<style>
+  body {
+    margin: 0;
+    background: #0b3d2e;
+    color: #fff;
+    font-family: Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100vh;
+  }
+
+  #controls {
+    margin: 15px 0;
+  }
+
+  label, select, input, button {
+    margin-right: 10px;
+    font-size: 14px;
+  }
+
+  canvas {
+    background: #1f7a3a;
+    border: 4px solid #fff;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+  }
+
+  #scoreboard {
+    margin-top: 10px;
+    font-size: 20px;
+  }
+
+  .hint {
+    margin-top: 5px;
+    font-size: 14px;
+    opacity: 0.9;
+  }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <label>
+    Difficulty:
+    <select id="difficulty">
+      <option value="easy">Easy</option>
+      <option value="medium" selected>Medium</option>
+      <option value="hard">Hard</option>
+    </select>
+  </label>
+
+  <label>
+    Points to win:
+    <input type="number" id="maxPoints" value="7" min="1" style="width:60px">
+  </label>
+
+  <button id="startBtn">Start Game</button>
+</div>
+
+<canvas id="game" width="820" height="420"></canvas>
+
+<div id="scoreboard">
+  Player: <span id="playerScore">0</span>
+  &nbsp; | &nbsp;
+  Computer: <span id="computerScore">0</span>
+</div>
+
+<div class="hint">
+  ↑ / ↓ to move &nbsp; | &nbsp; Space = Pause / Resume
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// ---------- Audio ----------
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playHitSound() {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.frequency.value = 200 + Math.random() * 100;
+  gain.gain.value = 0.07;
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.04);
+}
+
+// ---------- Constants ----------
+const paddleWidth = 12;
+const paddleHeight = 80;
+const paddleColor = "#e8d6b3"; // beige
+
+// ---------- State ----------
+let gameRunning = false;
+let paused = false;
+let maxPoints = 7;
+let message = "Click Start Game";
+
+// ---------- Player ----------
+const player = {
+  x: 30,
+  y: canvas.height / 2 - paddleHeight / 2,
+  speed: 6,
+  score: 0
+};
+
+// ---------- Computer (human-like AI) ----------
+const computer = {
+  x: canvas.width - paddleWidth - 30,
+  y: canvas.height / 2 - paddleHeight / 2,
+  speed: 3.8,
+  score: 0,
+  reactionDelay: 0,
+  targetY: canvas.height / 2
+};
+
+// ---------- Ball ----------
+const ball = {
+  x: canvas.width / 2,
+  y: canvas.height / 2,
+  radius: 8,
+  vx: 0,
+  vy: 0,
+  speed: 6,
+  active: false
+};
+
+// ---------- Input ----------
+const keys = {};
+window.addEventListener("keydown", e => {
+  keys[e.key] = true;
+  if (e.key === " ") togglePause();
+});
+window.addEventListener("keyup", e => keys[e.key] = false);
+
+// ---------- UI ----------
+const startBtn = document.getElementById("startBtn");
+const difficultySelect = document.getElementById("difficulty");
+const maxPointsInput = document.getElementById("maxPoints");
+const playerScoreEl = document.getElementById("playerScore");
+const computerScoreEl = document.getElementById("computerScore");
+
+// ---------- Drawing ----------
+function drawNet() {
+  ctx.strokeStyle = "rgba(255,255,255,0.6)";
+  ctx.lineWidth = 2;
+  for (let y = 0; y < canvas.height; y += 20) {
+    ctx.beginPath();
+    ctx.moveTo(canvas.width / 2, y);
+    ctx.lineTo(canvas.width / 2, y + 10);
+    ctx.stroke();
+  }
+}
+
+function drawPaddle(x, y) {
+  ctx.fillStyle = paddleColor;
+  ctx.shadowColor = "rgba(0,0,0,0.4)";
+  ctx.shadowBlur = 6;
+  ctx.fillRect(x, y, paddleWidth, paddleHeight);
+  ctx.shadowBlur = 0;
+}
+
+function drawBall() {
+  if (!ball.active) return;
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+  ctx.fillStyle = "#fff";
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 5;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawMessage() {
+  if (!message) return;
+  ctx.font = "28px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText(message, canvas.width / 2, canvas.height / 2);
+  ctx.textAlign = "left";
+}
+
+// ---------- Logic ----------
+function resetBall(direction) {
+  ball.x = canvas.width / 2;
+  ball.y = canvas.height / 2;
+  ball.vx = direction * ball.speed;
+  ball.vy = (Math.random() * 4 - 2);
+  ball.active = true;
+
+  // AI reaction delay
+  computer.reactionDelay = 10 + Math.random() * 25;
+}
+
+function updatePlayer() {
+  if (keys["ArrowUp"] && player.y > 0) player.y -= player.speed;
+  if (keys["ArrowDown"] && player.y < canvas.height - paddleHeight)
+    player.y += player.speed;
+}
+
+function updateComputer() {
+  if (!ball.active) return;
+
+  // Only react when ball comes toward computer
+  if (ball.vx > 0) {
+    if (computer.reactionDelay > 0) {
+      computer.reactionDelay--;
+      return;
+    }
+
+    // Imperfect prediction
+    if (Math.random() < 0.03) {
+      computer.targetY += (Math.random() - 0.5) * 60; // mistake
+    } else {
+      computer.targetY =
+        ball.y +
+        ball.vy * 12 +
+        (Math.random() - 0.5) * 40;
+    }
+
+    const center = computer.y + paddleHeight / 2;
+    const diff = computer.targetY - center;
+
+    if (Math.abs(diff) > 4) {
+      computer.y += Math.sign(diff) * computer.speed;
+    }
+  }
+}
+
+function updateBall() {
+  if (!ball.active) return;
+
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+
+  if (ball.y < ball.radius || ball.y > canvas.height - ball.radius) {
+    ball.vy *= -1;
+  }
+
+  // Player hit
+  if (
+    ball.x - ball.radius < player.x + paddleWidth &&
+    ball.y > player.y &&
+    ball.y < player.y + paddleHeight
+  ) {
+    ball.vx = Math.abs(ball.vx);
+    ball.vy += (ball.y - (player.y + paddleHeight / 2)) * 0.08;
+    playHitSound();
+  }
+
+  // Computer hit
+  if (
+    ball.x + ball.radius > computer.x &&
+    ball.y > computer.y &&
+    ball.y < computer.y + paddleHeight
+  ) {
+    ball.vx = -Math.abs(ball.vx);
+    ball.vy += (ball.y - (computer.y + paddleHeight / 2)) * 0.08;
+    playHitSound();
+  }
+
+  if (ball.x < 0) scorePoint(computer);
+  if (ball.x > canvas.width) scorePoint(player);
+}
+
+function scorePoint(winner) {
+  winner.score++;
+  updateScores();
+  ball.active = false;
+
+  if (winner.score >= maxPoints) {
+    gameRunning = false;
+    message = winner === player ? "You Win! 🏆" : "Computer Wins 🤖";
+  } else {
+    resetBall(winner === player ? -1 : 1);
+  }
+}
+
+function updateScores() {
+  playerScoreEl.textContent = player.score;
+  computerScoreEl.textContent = computer.score;
+}
+
+// ---------- Difficulty ----------
+function applyDifficulty(level) {
+  if (level === "easy") {
+    computer.speed = 3.2;
+    ball.speed = 5;
+  } else if (level === "medium") {
+    computer.speed = 3.8;
+    ball.speed = 6;
+  } else {
+    computer.speed = 4.5;
+    ball.speed = 7;
+  }
+}
+
+// ---------- Pause ----------
+function togglePause() {
+  if (!gameRunning) return;
+  paused = !paused;
+  message = paused ? "Paused" : "";
+}
+
+// ---------- Loop ----------
+function loop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawNet();
+  drawPaddle(player.x, player.y);
+  drawPaddle(computer.x, computer.y);
+  drawBall();
+  drawMessage();
+
+  if (gameRunning && !paused) {
+    updatePlayer();
+    updateComputer();
+    updateBall();
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// ---------- Start ----------
+startBtn.addEventListener("click", () => {
+  audioCtx.resume();
+  player.score = computer.score = 0;
+  updateScores();
+
+  maxPoints = parseInt(maxPointsInput.value) || 7;
+  applyDifficulty(difficultySelect.value);
+
+  player.y = computer.y = canvas.height / 2 - paddleHeight / 2;
+  message = "";
+  paused = false;
+  gameRunning = true;
+
+  resetBall(Math.random() > 0.5 ? 1 : -1);
+});
+
+loop();
+</script>
+
+</body>
+</html>
